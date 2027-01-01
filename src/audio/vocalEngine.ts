@@ -158,7 +158,7 @@ function createImpulseResponse(
   return impulse;
 }
 
-const MAX_POLYPHONY = 24;
+const MAX_POLYPHONY = 16;
 
 export class VoxterraAudioEngine {
   private ctx: AudioContext | null = null;
@@ -199,20 +199,79 @@ export class VoxterraAudioEngine {
   private lastMeterTick = 0;
 
   private phraseTimer: number | null = null;
+  private phraseReleaseTimers: number[] = [];
   private phraseStep = 0;
   private phrasePlaying = false;
+  private lifecycleBound = false;
+  private lastResumeAttempt = 0;
+  private isRecovering = false;
+
+  private bindLifecycleListeners() {
+    if (this.lifecycleBound || typeof document === 'undefined') return;
+    this.lifecycleBound = true;
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && this.ctx) {
+        this.tryResume(this.ctx);
+      }
+    });
+  }
+
+  private tryResume(ctx: AudioContext) {
+    const state = ctx.state as string;
+    if (state !== 'suspended' && state !== 'interrupted') return;
+    const now = performance.now();
+    if (now - this.lastResumeAttempt < 120) return;
+    this.lastResumeAttempt = now;
+    void ctx.resume().catch(() => {
+      // Browser may still require a user gesture; retried on next interaction
+    });
+  }
+
+  private rebuildContext(): AudioContext | null {
+    if (typeof window === 'undefined' || this.isRecovering) return null;
+    this.isRecovering = true;
+    try {
+      const old = this.ctx;
+      this.ctx = null;
+      this.channels = [];
+      this.activeNotes.clear();
+      this.riderGainDb = [0, 0, 0, 0];
+      this.channelRmsDb = [-60, -60, -60, -60];
+      this.lastSpaceKey = '';
+      if (old && old.state !== 'closed') {
+        void old.close().catch(() => { /* noop */ });
+      }
+
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return null;
+
+      // Use 'playback' latency hint for a significantly larger, glitch-free hardware buffer
+      // across desktop browsers and Android WebView (prevents underruns and dropouts).
+      const ctx = new AudioCtx({ latencyHint: 'playback' });
+      ctx.onstatechange = () => {
+        const s = ctx.state as string;
+        if (s === 'interrupted') {
+          this.tryResume(ctx);
+        }
+      };
+      this.ctx = ctx;
+      this.buildGraph(ctx);
+      this.bindLifecycleListeners();
+      this.tryResume(ctx);
+      return ctx;
+    } catch {
+      return null;
+    } finally {
+      this.isRecovering = false;
+    }
+  }
 
   public ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
-    if (!this.ctx) {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (!AudioCtx) return null;
-      this.ctx = new AudioCtx({ latencyHint: 'interactive' });
-      this.buildGraph(this.ctx);
+    if (!this.ctx || (this.ctx.state as string) === 'closed') {
+      return this.rebuildContext();
     }
-    if (this.ctx.state === 'suspended') {
-      void this.ctx.resume();
-    }
+    this.tryResume(this.ctx);
     return this.ctx;
   }
 
@@ -231,11 +290,11 @@ export class VoxterraAudioEngine {
     this.masterWarmth.gain.value = 2.0;
 
     this.masterLimiter = ctx.createDynamicsCompressor();
-    this.masterLimiter.threshold.value = -1.2;
-    this.masterLimiter.knee.value = 6;
-    this.masterLimiter.ratio.value = 14;
-    this.masterLimiter.attack.value = 0.004;
-    this.masterLimiter.release.value = 0.14;
+    this.masterLimiter.threshold.value = -1.5;
+    this.masterLimiter.knee.value = 8;
+    this.masterLimiter.ratio.value = 12;
+    this.masterLimiter.attack.value = 0.006;
+    this.masterLimiter.release.value = 0.18;
 
     this.masterAnalyser = ctx.createAnalyser();
     this.masterAnalyser.fftSize = 256;
@@ -305,7 +364,7 @@ export class VoxterraAudioEngine {
       const compressor = ctx.createDynamicsCompressor();
       const drive = ctx.createWaveShaper();
       drive.curve = makeDriveCurve(12);
-      drive.oversample = '2x';
+      drive.oversample = 'none';
 
       const silkLow = ctx.createBiquadFilter();
       silkLow.type = 'peaking';
@@ -699,6 +758,197 @@ export class VoxterraAudioEngine {
     return offline.startRendering();
   }
 
+  /**
+   * Built-in offline 48 kHz / 24-bit human vocal generator.
+   * Synthesizes a double-tracked, breathy, syllable-morphing stereo phrase directly
+   * inside Web Audio (OfflineAudioContext) so Android APKs and offline sessions work
+   * instantly with zero server dependency.
+   */
+  public async generateBuiltInHiResSample(
+    channelId: 0 | 1 | 2 | 3,
+    voiceId: string,
+    phrase?: string | null,
+    label?: string,
+  ): Promise<LoadedSampleMeta | null> {
+    const ctx = this.ensureContext();
+    if (!ctx) return null;
+    try {
+      const voice = getVoiceById(voiceId);
+      const sr = 48000;
+      const duration = 4.2;
+      const frames = Math.floor(sr * duration);
+      const offline = new OfflineAudioContext(2, frames, sr);
+      const glottal = createGlottalWave(offline, voice.articulation === 'throat' ? 0.92 : 1.18);
+      const pink = createPinkBreathBuffer(offline, duration);
+
+      // Parse the cultural/custom phrase into vowel formant steps
+      const tokens = (phrase || voice.samplePhraseHint || 'ah-ya-na-oo')
+        .toLowerCase()
+        .split(/[\s,\-]+/)
+        .map((t) => t.replace(/[^a-z]/g, ''))
+        .filter(Boolean)
+        .slice(0, 8);
+      const syllables = tokens.length > 0 ? tokens : ['ah', 'ya', 'oo', 'mmm'];
+
+      const vowelFormants: Record<string, [number, number, number]> = {
+        a: [780, 1220, 2650],
+        e: [510, 1860, 2580],
+        i: [310, 2240, 2960],
+        o: [470, 910, 2480],
+        u: [330, 760, 2320],
+        y: [350, 2050, 2820],
+        m: [260, 980, 2200],
+        n: [280, 1450, 2400],
+      };
+
+      const pickVowel = (tok: string): [number, number, number] => {
+        for (const ch of tok) {
+          if (vowelFormants[ch]) return vowelFormants[ch];
+        }
+        return [voice.formant.f1, voice.formant.f2, voice.formant.f3];
+      };
+
+      const genderScale = voice.gender === 'female' ? 1.12 : voice.gender === 'male' ? 0.86 : 1.0;
+      // Render centered on MIDI 60 so keyboard playback stays perfectly in tune
+      const baseFreq = midiToFreq(60);
+      const master = offline.createGain();
+      master.gain.value = 0.86;
+      const warmth = offline.createBiquadFilter();
+      warmth.type = 'lowshelf';
+      warmth.frequency.value = 220;
+      warmth.gain.value = voice.gender === 'male' ? 3.2 : 1.6;
+      master.connect(warmth);
+      warmth.connect(offline.destination);
+
+      const segDur = (duration - 0.55) / syllables.length;
+      const phraseCurve = [0, 2, 0, -1, 0, 3, 2, 0];
+
+      // Double-tracked stereo singers with distinct human timing, vibrato, and throat color
+      [-0.28, 0.28].forEach((panPos, idx) => {
+        const osc = offline.createOscillator();
+        osc.setPeriodicWave(glottal);
+        osc.frequency.setValueAtTime(baseFreq, 0);
+        osc.detune.setValueAtTime(idx === 0 ? -5.5 : 6.0, 0);
+
+        const chest = offline.createOscillator();
+        chest.type = 'sine';
+        chest.frequency.setValueAtTime(voice.gender === 'male' ? baseFreq * 0.5 : baseFreq, 0);
+        const chestGain = offline.createGain();
+        chestGain.gain.value = voice.articulation === 'throat' ? 0.48 : voice.gender === 'male' ? 0.34 : 0.22;
+
+        const vib = offline.createOscillator();
+        vib.frequency.value = voice.vibratoRate * (idx === 0 ? 0.96 : 1.05);
+        const vg = offline.createGain();
+        vg.gain.setValueAtTime(0.01, 0);
+        vg.gain.linearRampToValueAtTime(Math.max(4, voice.vibratoDepth * 0.95), 0.85);
+        vib.connect(vg);
+        vg.connect(osc.detune);
+        vg.connect(chest.detune);
+
+        const noise = offline.createBufferSource();
+        noise.buffer = pink;
+        const breathBp = offline.createBiquadFilter();
+        breathBp.type = 'bandpass';
+        breathBp.frequency.value = voice.gender === 'female' ? 2350 : 1650;
+        breathBp.Q.value = 1.0;
+        const ng = offline.createGain();
+        ng.gain.setValueAtTime(Math.max(0.04, voice.breathiness * 0.2), 0);
+        noise.connect(breathBp);
+        breathBp.connect(ng);
+
+        const f1 = offline.createBiquadFilter();
+        f1.type = 'bandpass';
+        f1.Q.value = Math.max(3.2, voice.formant.q1);
+
+        const f2 = offline.createBiquadFilter();
+        f2.type = 'bandpass';
+        f2.Q.value = Math.max(3.5, voice.formant.q2);
+
+        const f3 = offline.createBiquadFilter();
+        f3.type = 'bandpass';
+        f3.Q.value = Math.max(4.0, voice.formant.q3);
+
+        const firstV = pickVowel(syllables[0]);
+        f1.frequency.setValueAtTime((firstV[0] * 0.55 + voice.formant.f1 * 0.45) * genderScale, 0);
+        f2.frequency.setValueAtTime((firstV[1] * 0.55 + voice.formant.f2 * 0.45) * genderScale, 0);
+        f3.frequency.setValueAtTime((firstV[2] * 0.55 + voice.formant.f3 * 0.45) * genderScale, 0);
+
+        const env = offline.createGain();
+        env.gain.setValueAtTime(0.0001, 0);
+        env.gain.linearRampToValueAtTime(0.68, 0.22);
+
+        syllables.forEach((tok, sIdx) => {
+          const t = 0.14 + sIdx * segDur;
+          const [vf1, vf2, vf3] = pickVowel(tok);
+          const blendF1 = Math.max(180, Math.min(1800, (vf1 * 0.58 + voice.formant.f1 * 0.42) * genderScale));
+          const blendF2 = Math.max(420, Math.min(3600, (vf2 * 0.58 + voice.formant.f2 * 0.42) * genderScale));
+          const blendF3 = Math.max(1200, Math.min(4800, (vf3 * 0.58 + voice.formant.f3 * 0.42) * genderScale));
+          const target = Math.min(duration - 0.3, t + segDur * 0.55);
+          f1.frequency.linearRampToValueAtTime(blendF1, target);
+          f2.frequency.linearRampToValueAtTime(blendF2, target);
+          f3.frequency.linearRampToValueAtTime(blendF3, target);
+
+          // Subtle expressive breath swell & gentle melodic inflection per syllable
+          const semi = phraseCurve[sIdx % phraseCurve.length] * 0.35;
+          const stepFreq = midiToFreq(60 + semi);
+          osc.frequency.linearRampToValueAtTime(stepFreq, Math.min(duration - 0.35, t + segDur * 0.35));
+          ng.gain.linearRampToValueAtTime(Math.max(0.06, voice.breathiness * 0.28), Math.min(duration - 0.35, t + 0.04));
+          ng.gain.linearRampToValueAtTime(Math.max(0.03, voice.breathiness * 0.14), Math.min(duration - 0.25, t + segDur * 0.45));
+        });
+
+        env.gain.setValueAtTime(0.64, duration - 0.72);
+        env.gain.linearRampToValueAtTime(0.0001, duration - 0.06);
+
+        const g1 = offline.createGain(); g1.gain.value = 0.92;
+        const g2 = offline.createGain(); g2.gain.value = 0.68;
+        const g3 = offline.createGain(); g3.gain.value = 0.26 + voice.overtoneGain * 0.35;
+
+        const pan = offline.createStereoPanner();
+        pan.pan.value = panPos;
+
+        osc.connect(f1);
+        osc.connect(f2);
+        osc.connect(f3);
+        chest.connect(chestGain);
+        chestGain.connect(env);
+        ng.connect(f2);
+        f1.connect(g1); g1.connect(env);
+        f2.connect(g2); g2.connect(env);
+        f3.connect(g3); g3.connect(env);
+        env.connect(pan);
+        pan.connect(master);
+
+        osc.start(0);
+        chest.start(0);
+        vib.start(0);
+        noise.start(0);
+        osc.stop(duration);
+        chest.stop(duration);
+        vib.stop(duration);
+        noise.stop(duration);
+      });
+
+      const rendered = await offline.startRendering();
+
+      this.customBuffers[channelId] = rendered;
+      this.studioPhraseCache.set(voiceId, rendered);
+      const meta: LoadedSampleMeta = {
+        voiceId,
+        source: 'studio-phrase',
+        sampleRate: sr,
+        bitDepth: 24,
+        channels: rendered.numberOfChannels,
+        durationSec: +rendered.duration.toFixed(2),
+        peakDb: this.measurePeakDb(rendered),
+        label: label || `${voice.name} (Built-in 48k/24b)`,
+      };
+      this.sampleMetas[channelId] = meta;
+      return meta;
+    } catch {
+      return null;
+    }
+  }
+
   public clearCustomSample(channelId: 0 | 1 | 2 | 3) {
     this.customBuffers[channelId] = null;
     this.sampleMetas[channelId] = null;
@@ -845,21 +1095,31 @@ export class VoxterraAudioEngine {
     src.buffer = buffer;
     src.loop = buffer.duration > 1.2;
     if (src.loop) {
-      src.loopStart = Math.min(0.18, buffer.duration * 0.12);
-      src.loopEnd = Math.max(src.loopStart + 0.35, buffer.duration * 0.88);
+      const start = Math.min(0.18, buffer.duration * 0.12);
+      const end = Math.max(start + 0.35, buffer.duration * 0.88);
+      src.loopStart = start;
+      src.loopEnd = Math.min(buffer.duration - 0.01, end);
     }
-    src.playbackRate.value = Math.pow(2, (midi - 60) / 12);
-    src.detune.value = offset.detuneCents * 0.5;
+    const rawRate = Math.pow(2, (midi - 60) / 12);
+    src.playbackRate.value = Number.isFinite(rawRate) ? Math.max(0.25, Math.min(4.0, rawRate)) : 1.0;
+    src.detune.value = Number.isFinite(offset.detuneCents) ? offset.detuneCents * 0.5 : 0;
 
     const env = ctx.createGain();
     const pan = ctx.createStereoPanner();
-    pan.pan.value = offset.pan * 0.6;
-    const now = ctx.currentTime + offset.delayMs / 1000;
+    pan.pan.value = Math.max(-1, Math.min(1, offset.pan * 0.6));
+    const now = ctx.currentTime + Math.max(0, offset.delayMs) / 1000;
     env.gain.setValueAtTime(0.0001, now);
-    env.gain.linearRampToValueAtTime(Math.max(0.02, velocity * 0.92), now + Math.max(0.03, ch.attack * 0.7));
+    env.gain.linearRampToValueAtTime(Math.max(0.02, Math.min(1.5, velocity * 0.92)), now + Math.max(0.03, ch.attack * 0.7));
     src.connect(env);
     env.connect(pan);
     pan.connect(dest);
+
+    const cleanup = () => {
+      try { src.disconnect(); } catch { /* noop */ }
+      try { env.disconnect(); } catch { /* noop */ }
+      try { pan.disconnect(); } catch { /* noop */ }
+    };
+    src.onended = cleanup;
     src.start(now);
 
     let stopped = false;
@@ -868,11 +1128,11 @@ export class VoxterraAudioEngine {
       stop: (relOverride) => {
         if (stopped) return;
         stopped = true;
-        const rel = relOverride ?? ch.release;
+        const rel = Math.max(0.05, relOverride ?? ch.release);
         const t = ctx.currentTime;
         env.gain.cancelScheduledValues(t);
         env.gain.setTargetAtTime(0.0001, t, Math.max(0.03, rel / 4));
-        try { src.stop(t + rel + 0.2); } catch { /* noop */ }
+        try { src.stop(t + rel + 0.2); } catch { cleanup(); }
       },
     };
   }
@@ -904,6 +1164,12 @@ export class VoxterraAudioEngine {
     osc.connect(bp);
     bp.connect(env);
     env.connect(dest);
+    const cleanup = () => {
+      try { osc.disconnect(); } catch { /* noop */ }
+      try { bp.disconnect(); } catch { /* noop */ }
+      try { env.disconnect(); } catch { /* noop */ }
+    };
+    osc.onended = cleanup;
     osc.start(now);
 
     let stopped = false;
@@ -916,7 +1182,7 @@ export class VoxterraAudioEngine {
         const t = ctx.currentTime;
         env.gain.cancelScheduledValues(t);
         env.gain.setTargetAtTime(0.0001, t, rel / 3.5);
-        try { osc.stop(t + rel + 0.25); } catch { /* noop */ }
+        try { osc.stop(t + rel + 0.25); } catch { cleanup(); }
       },
     };
   }
@@ -976,12 +1242,11 @@ export class VoxterraAudioEngine {
     const driftCents = (Math.random() - 0.5) * 9 * humanize;
 
     oscMain.frequency.setValueAtTime(freq, now);
-    oscMain.detune.setValueAtTime(choirOffset.detuneCents + scoopCents + driftCents, now);
-    oscMain.detune.exponentialRampToValueAtTime(
-      Math.max(0.01, Math.abs(choirOffset.detuneCents + driftCents)) * (choirOffset.detuneCents + driftCents >= 0 ? 1 : -1) || 0.01,
-      now + scoopTime,
-    );
-    oscMain.detune.setTargetAtTime(choirOffset.detuneCents + driftCents, now + scoopTime, 0.08);
+    const startDetune = choirOffset.detuneCents + scoopCents + driftCents;
+    const endDetune = choirOffset.detuneCents + driftCents;
+    oscMain.detune.setValueAtTime(Number.isFinite(startDetune) ? startDetune : 0, now);
+    // Use linear ramp for signed detune (exponentialRamp across zero/sign-change throws or emits NaN)
+    oscMain.detune.linearRampToValueAtTime(Number.isFinite(endDetune) ? endDetune : 0, now + scoopTime);
 
     // Warm chest sub-harmonic layer
     const oscChest = ctx.createOscillator();
@@ -1139,6 +1404,17 @@ export class VoxterraAudioEngine {
     env.connect(pan);
     pan.connect(dest);
 
+    const cleanup = () => {
+      [oscMain, oscChest, vibOsc, vibGain, driftOsc, driftGain, chestGain, sourceBus,
+       chestLp, f1, f2, f3, f4, gChest, g1, g2, g3, g4, gate, env, pan].forEach((n) => {
+        try { n.disconnect(); } catch { /* noop */ }
+      });
+      if (noiseSrc) {
+        try { noiseSrc.disconnect(); } catch { /* noop */ }
+      }
+    };
+    oscMain.onended = cleanup;
+
     oscMain.start(now);
     oscChest.start(now);
     vibOsc.start(now);
@@ -1165,7 +1441,7 @@ export class VoxterraAudioEngine {
           vibOsc.stop(end);
           driftOsc.stop(end);
           noiseSrc?.stop(end);
-        } catch { /* noop */ }
+        } catch { cleanup(); }
       },
     };
   }
@@ -1180,6 +1456,15 @@ export class VoxterraAudioEngine {
   public panicAllOff() {
     this.stopPhrase();
     Array.from(this.activeNotes.keys()).forEach((n) => this.noteOff(n, true));
+    this.riderGainDb = [0, 0, 0, 0];
+    if (this.ctx) {
+      this.tryResume(this.ctx);
+      const t = this.ctx.currentTime;
+      this.channels.forEach((g) => {
+        g.riderGain.gain.cancelScheduledValues(t);
+        g.riderGain.gain.setTargetAtTime(1.0, t, 0.02);
+      });
+    }
   }
 
   public startPhrase(onActiveNote?: (midi: number | null) => void) {
@@ -1201,11 +1486,13 @@ export class VoxterraAudioEngine {
       }
       onActiveNote?.(midi);
 
-      const stepMs = (60 / this.patch.master.bpm) * 1000 * 1.85;
-      window.setTimeout(() => {
+      const stepMs = (60 / Math.max(40, Math.min(220, this.patch.master.bpm))) * 1000 * 1.85;
+      const relTimer = window.setTimeout(() => {
         this.noteOff(midi);
         this.noteOff(midi + 7);
+        this.phraseReleaseTimers = this.phraseReleaseTimers.filter((id) => id !== relTimer);
       }, stepMs * 0.78);
+      this.phraseReleaseTimers.push(relTimer);
 
       this.phraseStep++;
       this.phraseTimer = window.setTimeout(playStep, stepMs);
@@ -1219,6 +1506,8 @@ export class VoxterraAudioEngine {
       clearTimeout(this.phraseTimer);
       this.phraseTimer = null;
     }
+    this.phraseReleaseTimers.forEach((id) => clearTimeout(id));
+    this.phraseReleaseTimers = [];
   }
 
   public isPhrasePlaying(): boolean {
@@ -1248,22 +1537,26 @@ export class VoxterraAudioEngine {
       this.fftBins.fill(0);
     }
 
-    if (this.ctx && this.patch) {
+    if (this.ctx && this.patch && this.ctx.state === 'running') {
       const ctxNow = this.ctx.currentTime;
       this.channels.forEach((g, idx) => {
         g.analyser.getFloatTimeDomainData(this.chTimeBuf);
         let sumSq = 0;
         for (let i = 0; i < this.chTimeBuf.length; i++) {
-          sumSq += this.chTimeBuf[i] * this.chTimeBuf[i];
+          const s = this.chTimeBuf[i];
+          if (Number.isFinite(s)) sumSq += s * s;
         }
-        const rms = Math.sqrt(sumSq / this.chTimeBuf.length);
-        const rmsDb = rms > 0.00001 ? 20 * Math.log10(rms) : -60;
+        const rms = Math.sqrt(sumSq / Math.max(1, this.chTimeBuf.length));
+        const rmsDb = Number.isFinite(rms) && rms > 0.00001 ? Math.max(-60, Math.min(6, 20 * Math.log10(rms))) : -60;
         this.channelRmsDb[idx] = rmsDb;
 
         const ch = this.patch!.channels[idx];
-        const nextGainDb = computeVocalRiderGainDb(rmsDb, ch.rider, this.riderGainDb[idx], dt);
+        const prevDb = Number.isFinite(this.riderGainDb[idx]) ? this.riderGainDb[idx] : 0;
+        const rawNextDb = computeVocalRiderGainDb(rmsDb, ch.rider, prevDb, dt);
+        const nextGainDb = Number.isFinite(rawNextDb) ? Math.max(-18, Math.min(12, rawNextDb)) : 0;
         this.riderGainDb[idx] = nextGainDb;
-        g.riderGain.gain.setTargetAtTime(Math.pow(10, nextGainDb / 20), ctxNow, 0.04);
+        const linearGain = Math.max(0.12, Math.min(4.0, Math.pow(10, nextGainDb / 20)));
+        g.riderGain.gain.setTargetAtTime(linearGain, ctxNow, 0.06);
 
         const hist = this.riderHistory[idx];
         hist.push(nextGainDb);

@@ -336,14 +336,47 @@ export default function App() {
       channelId: 0 | 1 | 2 | 3,
       voiceId: string,
       customPhrase?: string | null,
-    ): Promise<{ ok: boolean; error?: string }> => {
+    ): Promise<{ ok: boolean; mode?: 'server' | 'builtin'; error?: string }> => {
       const voice = getVoiceById(voiceId);
       const regionMeta = REGION_MAP[voice.region];
       const activePhrase = (customPhrase && customPhrase.trim()) || voice.samplePhraseHint;
+
+      const isOfflineBundle =
+        typeof window !== 'undefined' &&
+        (window.location.hostname === 'appassets.androidplatform.net' ||
+          window.location.protocol === 'file:' ||
+          (typeof navigator !== 'undefined' && navigator.onLine === false));
+
+      const runBuiltIn = async (): Promise<{ ok: boolean; mode?: 'builtin'; error?: string }> => {
+        const meta = await vocalEngine.generateBuiltInHiResSample(
+          channelId,
+          voice.id,
+          activePhrase,
+          `${regionMeta.country} · ${voice.name}`,
+        );
+        if (!meta) {
+          return { ok: false, error: 'Could not render built-in 48 kHz vocal WAV.' };
+        }
+        syncMeta(channelId, meta);
+        updateChannel(channelId, (c) => ({
+          ...c,
+          customSampleName: `${regionMeta.country} · ${voice.name} (Built-in 48k/24b)`,
+          mute: false,
+        }));
+        return { ok: true, mode: 'builtin' };
+      };
+
+      if (isOfflineBundle) {
+        return runBuiltIn();
+      }
+
+      const controller = new AbortController();
+      const timeout = window.setTimeout(() => controller.abort(), 12000);
       try {
         const res = await fetch('/api/ai/generate-vocal-sample', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
           body: JSON.stringify({
             voiceId: voice.id,
             region: regionMeta.label,
@@ -355,9 +388,16 @@ export default function App() {
             phrase: activePhrase,
           }),
         });
-        const data = await res.json();
         if (!res.ok) {
-          return { ok: false, error: data?.error || 'Could not generate human vocal sample.' };
+          return runBuiltIn();
+        }
+        const contentType = res.headers.get('content-type') || '';
+        if (!contentType.includes('application/json')) {
+          return runBuiltIn();
+        }
+        const data = await res.json();
+        if (!data?.audioBase64) {
+          return runBuiltIn();
         }
         const meta = await vocalEngine.loadSampleFromBase64(channelId, data.audioBase64, {
           voiceId: voice.id,
@@ -369,7 +409,7 @@ export default function App() {
           label: `${regionMeta.country} · ${voice.name}`,
         });
         if (!meta) {
-          return { ok: false, error: 'Generated WAV could not be decoded in browser.' };
+          return runBuiltIn();
         }
         syncMeta(channelId, meta);
         updateChannel(channelId, (c) => ({
@@ -377,9 +417,11 @@ export default function App() {
           customSampleName: `${regionMeta.country} · ${voice.name} (48k/24b)`,
           mute: false,
         }));
-        return { ok: true };
+        return { ok: true, mode: 'server' };
       } catch {
-        return { ok: false, error: 'Unable to reach the hi-res vocal sample generator.' };
+        return runBuiltIn();
+      } finally {
+        clearTimeout(timeout);
       }
     },
     [syncMeta, updateChannel],
@@ -392,9 +434,13 @@ export default function App() {
       const res = await fetchHiResSampleForChannel(channelId, ch.voiceId, ch.customPhrase);
       setGeneratingSampleCh(null);
       if (res.ok) {
-        showToast(`Loaded 48 kHz / 24-bit human WAV into Ch ${channelId + 1}`);
+        showToast(
+          res.mode === 'builtin'
+            ? `Generated built-in 48 kHz / 24-bit WAV into Ch ${channelId + 1}`
+            : `Loaded 48 kHz / 24-bit human WAV into Ch ${channelId + 1}`,
+        );
       } else {
-        showToast(res.error || 'Could not generate human WAV sample.');
+        showToast(res.error || 'Could not generate vocal WAV sample.');
       }
     },
     [patch.channels, fetchHiResSampleForChannel, showToast],
@@ -408,11 +454,16 @@ export default function App() {
     ]);
     setGeneratingBoth(false);
     if (resA.ok && resB.ok) {
-      showToast('Recorded both nations as 48 kHz / 24-bit stereo WAVs.');
+      const usedBuiltIn = resA.mode === 'builtin' || resB.mode === 'builtin';
+      showToast(
+        usedBuiltIn
+          ? 'Generated both nations with built-in 48 kHz / 24-bit WAV engine.'
+          : 'Recorded both nations as 48 kHz / 24-bit stereo WAVs.',
+      );
     } else if (resA.ok || resB.ok) {
-      showToast(`One nation recorded; error: ${(resA.error || resB.error) ?? 'check API key'}`);
+      showToast('One nation generated; tap again to retry the other deck.');
     } else {
-      showToast(resA.error || resB.error || 'Could not generate human WAV pair.');
+      showToast(resA.error || resB.error || 'Could not generate vocal WAV pair.');
     }
   }, [patch.channels, fetchHiResSampleForChannel, showToast]);
 
@@ -679,9 +730,16 @@ export default function App() {
             e.preventDefault();
             setTab('instrument');
           }}
-          className="font-display text-lg font-semibold tracking-tight whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-2.5 font-display text-lg font-semibold tracking-tight whitespace-nowrap shrink-0"
         >
-          Voxterra
+          <img
+            src="/favicon-64.png"
+            alt=""
+            width={28}
+            height={28}
+            className="w-7 h-7 rounded-lg ring-1 ring-[#c99249]/35 shrink-0"
+          />
+          <span>Voxterra</span>
         </a>
 
         <nav aria-label="Workspace navigation" className="hidden md:flex items-center gap-6 text-sm font-medium text-[#5c574d] dark:text-[#a1998a]">

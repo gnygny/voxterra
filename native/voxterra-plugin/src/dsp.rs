@@ -320,6 +320,21 @@ impl DualVoiceSynth {
             .voices
             .iter()
             .position(|v| !v.active)
+            .or_else(|| {
+                self.voices
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, v)| v.releasing)
+                    .min_by(|a, b| a.1.env.total_cmp(&b.1.env))
+                    .map(|(i, _)| i)
+            })
+            .or_else(|| {
+                self.voices
+                    .iter()
+                    .enumerate()
+                    .min_by(|a, b| a.1.env.total_cmp(&b.1.env))
+                    .map(|(i, _)| i)
+            })
             .unwrap_or(0);
         let voice = &mut self.voices[idx];
         voice.active = true;
