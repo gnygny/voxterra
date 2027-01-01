@@ -6,3 +6,10 @@ coverage/
 *.log
 .env*
 !.env.example
+.voxterra-samples/
+native/voxterra-plugin/target/
+android/.gradle/
+android/build/
+android/app/build/
+android/app/src/main/assets/www/
+

@@ -370,32 +370,56 @@ export function NativeBlueprintModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" role="dialog" aria-modal="true" aria-label="Native Rust GPUI VST3 and Android Blueprint">
-      <div className="w-full max-w-3xl rounded-2xl border border-black/12 dark:border-white/15 bg-white dark:bg-[#13161d] p-6 space-y-4 max-h-[88vh] flex flex-col">
-        <div className="flex items-start justify-between gap-3">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4" role="dialog" aria-modal="true" aria-label="GitHub Native Builds and Blueprint">
+      <div className="w-full max-w-3xl rounded-2xl border border-[#2a251e] dark:border-[#2e2921] bg-[#faf7f1] dark:bg-[#161411] p-6 space-y-4 max-h-[88vh] flex flex-col shadow-2xl">
+        <div className="flex items-start justify-between gap-3 shrink-0">
           <div>
-            <h2 className="font-display text-lg font-semibold text-[#181715] dark:text-[#eceae4]">
-              Rust / GPUI · VST3 · Android Blueprint
+            <h2 className="font-display text-lg font-semibold text-[#1f1c17] dark:text-[#ece6db]">
+              GitHub Builds · Standalone, VST3 &amp; Android
             </h2>
-            <p className="text-xs text-[#66635c] dark:text-[#98958c] mt-1">
-              Starter code mirroring Voxterra’s DSP graph for native Windows/macOS/Linux VST3 (`nih-plug` + GPUI) and Android (`Oboe`/AAudio).
+            <p className="text-xs text-[#696053] dark:text-[#9c9282] mt-1">
+              Ready-to-build Rust <code className="font-mono text-[#c99249]">nih-plug</code> plugin &amp; standalone, offline Android APK, and GitHub Actions workflows for Windows, macOS, and Linux are included in this repo.
             </p>
           </div>
-          <button type="button" aria-label="Close Blueprint modal" onClick={onClose} className="p-1.5 rounded-lg hover:bg-black/8 dark:hover:bg-white/10">
+          <button
+            type="button"
+            aria-label="Close Blueprint modal"
+            onClick={onClose}
+            className="p-1.5 rounded-lg text-[#696053] dark:text-[#9c9282] hover:bg-black/8 dark:hover:bg-white/10"
+          >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="flex flex-wrap gap-1.5">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] shrink-0">
+          <div className="rounded-lg border border-black/10 dark:border-[#2e2921] bg-[#f4f1ea] dark:bg-[#0e0d0b] px-3 py-2">
+            <div className="font-semibold text-[#1f1c17] dark:text-[#ece6db]">Windows x64</div>
+            <div className="text-[#696053] dark:text-[#9c9282]">.exe + .vst3</div>
+          </div>
+          <div className="rounded-lg border border-black/10 dark:border-[#2e2921] bg-[#f4f1ea] dark:bg-[#0e0d0b] px-3 py-2">
+            <div className="font-semibold text-[#1f1c17] dark:text-[#ece6db]">macOS arm64</div>
+            <div className="text-[#696053] dark:text-[#9c9282]">App + .vst3</div>
+          </div>
+          <div className="rounded-lg border border-black/10 dark:border-[#2e2921] bg-[#f4f1ea] dark:bg-[#0e0d0b] px-3 py-2">
+            <div className="font-semibold text-[#1f1c17] dark:text-[#ece6db]">Linux x64</div>
+            <div className="text-[#696053] dark:text-[#9c9282]">Binary + .vst3</div>
+          </div>
+          <div className="rounded-lg border border-black/10 dark:border-[#2e2921] bg-[#f4f1ea] dark:bg-[#0e0d0b] px-3 py-2">
+            <div className="font-semibold text-[#1f1c17] dark:text-[#ece6db]">Android APK</div>
+            <div className="text-[#696053] dark:text-[#9c9282]">Debug + Release</div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-1.5 shrink-0">
           {NATIVE_BLUEPRINT_FILES.map((f, i) => (
             <button
               key={f.path}
               type="button"
               onClick={() => setSelectedIdx(i)}
-              className={`px-3 py-1.5 rounded-md text-xs font-medium ${
+              className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
                 selectedIdx === i
-                  ? 'bg-[#d98c3f] text-[#0c0d10]'
-                  : 'bg-black/5 dark:bg-white/8 text-[#5c5a54] dark:text-[#a6a39b]'
+                  ? 'bg-[#c99249] text-[#14110c]'
+                  : 'bg-black/5 dark:bg-[#23201b] text-[#574f44] dark:text-[#b4aa9a] hover:text-[#1f1c17] dark:hover:text-[#ece6db]'
               }`}
             >
               {f.label}
@@ -404,16 +428,24 @@ export function NativeBlueprintModal({
           <button
             type="button"
             onClick={handleCopy}
-            className="ml-auto inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs border border-black/12 dark:border-white/15 text-[#181715] dark:text-[#eceae4]"
+            className="ml-auto inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs border border-black/12 dark:border-[#363026] text-[#1f1c17] dark:text-[#ece6db] hover:border-[#c99249]"
           >
-            {copied ? <Check className="w-3.5 h-3.5 text-[#3ea69a]" /> : <Copy className="w-3.5 h-3.5" />}
-            <span>{copied ? 'Copied' : 'Copy File'}</span>
+            {copied ? <Check className="w-3.5 h-3.5 text-[#4c9a8d]" /> : <Copy className="w-3.5 h-3.5" />}
+            <span>{copied ? 'Copied' : 'Copy'}</span>
           </button>
         </div>
 
-        <pre className="flex-1 overflow-auto studio-scroll rounded-xl p-4 text-xs font-mono leading-relaxed bg-[#0c0e13] text-[#d8d5cc] border border-white/10">
+        <div className="text-[11px] font-mono leading-snug text-[#696053] dark:text-[#9c9282] truncate shrink-0">
+          {active.path}
+        </div>
+
+        <pre className="min-h-0 flex-1 overflow-auto studio-scroll rounded-xl p-4 text-xs font-mono leading-relaxed bg-[#0e0d0b] text-[#e6dfd2] border border-[#2e2921]">
           <code>{active.content}</code>
         </pre>
+
+        <p className="text-[11px] text-[#696053] dark:text-[#9c9282] shrink-0">
+          Push this repo to GitHub to run <code className="font-mono text-[#4c9a8d]">.github/workflows/native-builds.yml</code> automatically. Tag <code className="font-mono text-[#4c9a8d]">v1.0.0</code> to attach all zips and APKs to a GitHub Release.
+        </p>
       </div>
     </div>
   );
