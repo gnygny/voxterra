@@ -23,10 +23,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js (latest)
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "latest"
 
       - name: Install dependencies
         run: npm install
@@ -68,11 +68,27 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libasound2-dev \
             libjack-dev \
+            libdbus-1-dev \
             libx11-dev \
-            libxcursor-dev \
+            libx11-xcb-dev \
+            libxcb1-dev \
             libxcb-dri2-0-dev \
             libxcb-icccm4-dev \
+            libxcb-keysyms1-dev \
+            libxcb-randr0-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-util-dev \
+            libxcb-xfixes0-dev \
+            libxcb-xkb-dev \
+            libxcursor-dev \
+            libxext-dev \
+            libxfixes-dev \
+            libxi-dev \
+            libxinerama-dev \
             libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libxrandr-dev \
             libgl1-mesa-dev \
             pkg-config \
             cmake
@@ -141,10 +157,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js (latest)
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "latest"
 
       - name: Build web bundle & sync Android assets
         run: |
