@@ -1,0 +1,6 @@
+{
+  "name": "Voxterra",
+  "description": "Global ethnic vocal instrument and 4-channel smart vocal mixing suite with choir multiplier, scale-locked harmonizer, real-time 3D acoustic stage, 400 presets, MIDI, stem export, and AI voice design.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
