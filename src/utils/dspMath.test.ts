@@ -18,6 +18,11 @@ import {
   parseWavToMono,
   upsampleToHiResStereoWav24Bit,
 } from './wavHiRes';
+import {
+  getChannelDefaultsForVoice,
+  getVoiceRegisterOctaveSemis,
+  synthesizeHumanVocalBuffer,
+} from '../audio/vocalSynth';
 
 test('preset library contains 400 presets, 1,500 voices (50/nation), 40 phrases/nation, and 300 pairings', () => {
   assert.equal(PRESETS.length, 400);
@@ -165,4 +170,93 @@ test('equalPowerCrossfade preserves constant energy across blend positions', () 
     const power = gainA * gainA + gainB * gainB;
     assert.ok(Math.abs(power - 1) < 1e-6, `Expected constant power 1, got ${power} at blend ${b}`);
   }
+});
+
+function measureZeroCrossRate(buf: Float32Array): number {
+  let zc = 0;
+  for (let i = 1; i < buf.length; i++) {
+    if ((buf[i - 1] >= 0 && buf[i] < 0) || (buf[i - 1] < 0 && buf[i] >= 0)) zc++;
+  }
+  return zc / buf.length;
+}
+
+function measureRmsModulation(buf: Float32Array, windowSize = 4800): number {
+  const vals: number[] = [];
+  for (let i = 0; i + windowSize <= buf.length; i += windowSize) {
+    let s = 0;
+    for (let j = 0; j < windowSize; j++) s += buf[i + j] * buf[i + j];
+    vals.push(Math.sqrt(s / windowSize));
+  }
+  const max = Math.max(...vals);
+  const min = Math.min(...vals);
+  return max > 0 ? (max - min) / max : 0;
+}
+
+test('synthesizeHumanVocalBuffer produces finite, bounded, seamlessly looping 48kHz stereo buffers', () => {
+  const voices = [
+    VOICE_MAP['morocco-0'], // Solo Legato (female soprano)
+    VOICE_MAP['morocco-3'], // Bass Drone (male bass)
+    VOICE_MAP['tuva-6'],    // Overtone Throat (male bass throat)
+    VOICE_MAP['nordic-7'],  // Sacred Whisper (female soprano whisper)
+    VOICE_MAP['africa-4'],  // Rhythmic Pulse (mixed tenor rhythmic)
+  ];
+
+  const stats: Array<{ id: string; zcr: number; mod: number; peak: number }> = [];
+
+  for (const voice of voices) {
+    assert.ok(voice, 'Expected test voice to exist');
+    const out = synthesizeHumanVocalBuffer(voice, voice.samplePhraseHint, 48000, 2.2);
+    assert.equal(out.sampleRate, 48000);
+    assert.equal(out.left.length, out.right.length);
+    assert.ok(out.left.length >= 48000 * 2.0);
+
+    let peak = 0;
+    let sumSq = 0;
+    for (let i = 0; i < out.left.length; i++) {
+      const l = out.left[i];
+      const r = out.right[i];
+      assert.ok(Number.isFinite(l) && Number.isFinite(r), `Non-finite sample in ${voice.id}`);
+      const al = Math.abs(l);
+      const ar = Math.abs(r);
+      if (al > peak) peak = al;
+      if (ar > peak) peak = ar;
+      sumSq += l * l;
+    }
+    const rms = Math.sqrt(sumSq / out.left.length);
+    assert.ok(peak > 0.25 && peak <= 0.96, `Unexpected peak ${peak} for ${voice.id}`);
+    assert.ok(rms > 0.04, `Signal too quiet (rms=${rms}) for ${voice.id}`);
+
+    // Seamless crossfaded loop boundary delta must stay small (no click pop!)
+    const loopDeltaL = Math.abs(out.left[0] - out.left[out.left.length - 1]);
+    const loopDeltaR = Math.abs(out.right[0] - out.right[out.right.length - 1]);
+    assert.ok(loopDeltaL < 0.22 && loopDeltaR < 0.22, `Large loop seam jump in ${voice.id}: ${loopDeltaL}/${loopDeltaR}`);
+
+    stats.push({
+      id: voice.id,
+      zcr: measureZeroCrossRate(out.left),
+      mod: measureRmsModulation(out.left),
+      peak,
+    });
+  }
+
+  // Verify performances are genuinely acoustically distinct
+  const legato = stats.find((s) => s.id === 'morocco-0')!;
+  const bassDrone = stats.find((s) => s.id === 'morocco-3')!;
+  const whisper = stats.find((s) => s.id === 'nordic-7')!;
+  const rhythmic = stats.find((s) => s.id === 'africa-4')!;
+
+  assert.ok(whisper.zcr > bassDrone.zcr * 1.4, `Expected whisper (${whisper.zcr}) to have higher HF breath ZCR than bass drone (${bassDrone.zcr})`);
+  assert.ok(rhythmic.mod > bassDrone.mod, `Expected rhythmic pulse (${rhythmic.mod}) to modulate more than bass drone (${bassDrone.mod})`);
+  assert.notEqual(legato.zcr.toFixed(3), bassDrone.zcr.toFixed(3));
+});
+
+test('getVoiceRegisterOctaveSemis and getChannelDefaultsForVoice match performance articulation', () => {
+  assert.equal(getVoiceRegisterOctaveSemis(VOICE_MAP['morocco-3']), -12); // bass
+  assert.equal(getVoiceRegisterOctaveSemis(VOICE_MAP['morocco-2']), -12); // male tenor
+  assert.equal(getVoiceRegisterOctaveSemis(VOICE_MAP['morocco-0']), 0);   // female soprano
+
+  assert.equal(getChannelDefaultsForVoice(VOICE_MAP['africa-4']).rhythmicGate, true);
+  assert.equal(getChannelDefaultsForVoice(VOICE_MAP['morocco-3']).rhythmicGate, false);
+  assert.equal(getChannelDefaultsForVoice(VOICE_MAP['nordic-7']).character, 'silk');
+  assert.ok(getChannelDefaultsForVoice(VOICE_MAP['morocco-3']).attack > getChannelDefaultsForVoice(VOICE_MAP['africa-4']).attack);
 });

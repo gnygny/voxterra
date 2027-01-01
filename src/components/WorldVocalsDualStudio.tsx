@@ -108,7 +108,7 @@ function NationDeck({
   const peaks = useMemo(
     () => vocalEngine.getWaveformPeaks(channel.id, voice.id, 68),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [channel.id, voice.id, sampleMeta?.source, sampleMeta?.durationSec],
+    [channel.id, voice.id, sampleMeta?.source, sampleMeta?.durationSec, sampleMeta?.peakDb, sampleMeta?.label],
   );
 
   const portraitSrc = getSingerPortrait(voice.region, voice.gender);

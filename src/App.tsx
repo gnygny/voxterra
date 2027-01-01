@@ -30,6 +30,7 @@ import { getCountryPhrases } from './data/countryContent';
 import { midiToName } from './data/scales';
 import { randomizePatch, type DiceScope } from './utils/dspMath';
 import { vocalEngine, type EngineMeterSnapshot } from './audio/vocalEngine';
+import { getChannelDefaultsForVoice } from './audio/vocalSynth';
 import { midiService } from './audio/midiService';
 import { WorldVocalsDualStudio } from './components/WorldVocalsDualStudio';
 import { Stage3D } from './components/Stage3D';
@@ -295,6 +296,8 @@ export default function App() {
   const handleAssignVoice = useCallback(
     (channelId: 0 | 1 | 2 | 3, voiceId: string) => {
       const voice = getVoiceById(voiceId);
+      const defaults = getChannelDefaultsForVoice(voice);
+      vocalEngine.stopChannelVoices(channelId);
       vocalEngine.clearCustomSample(channelId);
       syncMeta(channelId, null);
       updateChannel(channelId, (ch) => ({
@@ -302,6 +305,10 @@ export default function App() {
         voiceId: voice.id,
         customSampleName: null,
         mute: false,
+        attack: defaults.attack,
+        release: defaults.release,
+        rhythmicGate: defaults.rhythmicGate,
+        character: defaults.character,
       }));
       showToast(`Loaded ${REGION_MAP[voice.region].country} · ${voice.name} to Ch ${channelId + 1}`);
     },
@@ -355,7 +362,10 @@ export default function App() {
           `${regionMeta.country} · ${voice.name}`,
         );
         if (!meta) {
-          return { ok: false, error: 'Could not render built-in 48 kHz vocal WAV.' };
+          return {
+            ok: false,
+            error: vocalEngine.getLastError() || 'Could not render built-in 48 kHz vocal WAV.',
+          };
         }
         syncMeta(channelId, meta);
         updateChannel(channelId, (c) => ({
@@ -490,14 +500,29 @@ export default function App() {
       if (saved.mute) {
         updateChannel(channelId, (c) => ({ ...c, mute: false }));
       }
-      handleNoteOn(midi, 0.88);
-      window.setTimeout(() => handleNoteOff(midi), 1350);
+      vocalEngine.stopChannelVoices(channelId);
+      vocalEngine.noteOn(midi, 0.88, channelId);
+      setActiveNotes((prev) => new Set(prev).add(midi));
+      window.setTimeout(() => {
+        vocalEngine.noteOff(midi);
+        setActiveNotes((prev) => {
+          const next = new Set(prev);
+          next.delete(midi);
+          return next;
+        });
+      }, 1500);
     },
-    [patch.master.octave, patch.master.rootNote, patch.channels, updateChannel, handleNoteOn, handleNoteOff],
+    [patch.master.octave, patch.master.rootNote, patch.channels, updateChannel],
   );
 
   const handleApplyPairing = useCallback(
     (pair: DualNationPairing) => {
+      const voiceA = getVoiceById(pair.voiceAId);
+      const voiceB = getVoiceById(pair.voiceBId);
+      const defA = getChannelDefaultsForVoice(voiceA);
+      const defB = getChannelDefaultsForVoice(voiceB);
+      vocalEngine.stopChannelVoices(0);
+      vocalEngine.stopChannelVoices(1);
       vocalEngine.clearCustomSample(0);
       vocalEngine.clearCustomSample(1);
       setSampleMetas((prev) => [null, null, prev[2], prev[3]]);
@@ -509,6 +534,10 @@ export default function App() {
           customPhrase: pair.phraseA ?? null,
           customSampleName: null,
           mute: false,
+          attack: defA.attack,
+          release: defA.release,
+          rhythmicGate: defA.rhythmicGate,
+          character: defA.character,
         };
         channels[1] = {
           ...channels[1],
@@ -516,6 +545,10 @@ export default function App() {
           customPhrase: pair.phraseB ?? null,
           customSampleName: null,
           mute: false,
+          attack: defB.attack,
+          release: defB.release,
+          rhythmicGate: defB.rhythmicGate,
+          character: defB.character,
         };
         return {
           ...prev,

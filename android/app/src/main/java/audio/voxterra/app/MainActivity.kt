@@ -2,9 +2,17 @@ package audio.voxterra.app
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.os.Build
 import android.os.Bundle
+import android.util.Log
+import android.view.View
+import android.webkit.ConsoleMessage
 import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -22,6 +30,8 @@ import java.io.IOException
 class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private var pendingPermissionRequest: PermissionRequest? = null
+    private var audioManager: AudioManager? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
 
     private val micPermissionCode = 1042
 
@@ -29,8 +39,12 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        requestAppAudioFocus()
+
         webView = WebView(this).apply {
             setBackgroundColor(Color.parseColor("#0e0d0b"))
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.databaseEnabled = true
@@ -57,6 +71,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         webView.webChromeClient = object : WebChromeClient() {
+            override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
+                Log.d("VoxterraWeb", "${consoleMessage.messageLevel()}: ${consoleMessage.message()}")
+                return super.onConsoleMessage(consoleMessage)
+            }
+
             override fun onPermissionRequest(request: PermissionRequest) {
                 val wantsAudio = request.resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)
                 if (!wantsAudio) {
@@ -128,6 +147,9 @@ class MainActivity : AppCompatActivity() {
             lower.endsWith(".flac") -> "audio/flac"
             lower.endsWith(".woff2") -> "font/woff2"
             lower.endsWith(".woff") -> "font/woff"
+            lower.endsWith(".webmanifest") -> "application/manifest+json"
+            lower.endsWith(".wasm") -> "application/wasm"
+            lower.endsWith(".ico") -> "image/x-icon"
             else -> "application/octet-stream"
         }
     }
@@ -148,7 +170,62 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun requestAppAudioFocus() {
+        val am = audioManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                .build()
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(attrs)
+                .setWillPauseWhenDucked(false)
+                .setOnAudioFocusChangeListener { change ->
+                    if (change == AudioManager.AUDIOFOCUS_GAIN) {
+                        wakeWebAudio()
+                    }
+                }
+                .build()
+            audioFocusRequest = req
+            am.requestAudioFocus(req)
+        }
+    }
+
+    private fun abandonAppAudioFocus() {
+        val am = audioManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+            audioFocusRequest = null
+        }
+    }
+
+    private fun wakeWebAudio() {
+        if (::webView.isInitialized) {
+            webView.post {
+                webView.evaluateJavascript(
+                    "window.dispatchEvent(new Event('voxterra-resume'));",
+                    null
+                )
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        requestAppAudioFocus()
+        webView.onResume()
+        webView.resumeTimers()
+        wakeWebAudio()
+    }
+
+    override fun onPause() {
+        webView.onPause()
+        abandonAppAudioFocus()
+        super.onPause()
+    }
+
     override fun onDestroy() {
+        abandonAppAudioFocus()
         webView.destroy()
         super.onDestroy()
     }
